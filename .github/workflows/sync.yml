@@ -1,0 +1,30 @@
+name: Sync web-public
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo client
+        uses: actions/checkout@v4
+
+      - name: Tarik folder web-public dari client-release
+        run: |
+          git clone --depth=1 --branch client-release https://github.com/kemal-ofcs/project-school-new.git /tmp/upstream
+          SRC_MSG=$(git -C /tmp/upstream log -1 --pretty=format:"%h - %s")
+          rsync -a --delete --exclude='.git' --exclude='.github' /tmp/upstream/web-public/ ./
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Sudah paling baru, tidak ada perubahan."
+          else
+            git commit -m "sync(web-public): $SRC_MSG"
+            git push
+          fi
