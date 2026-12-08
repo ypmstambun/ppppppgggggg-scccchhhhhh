@@ -111,6 +111,7 @@ export async function ekstrakZipDocx(buffer: ArrayBuffer): Promise<IsiZipDocx> {
     const adalahXmlPenting =
       nama === "word/document.xml" ||
       nama === "word/numbering.xml" ||
+      nama === "word/styles.xml" ||
       nama === "word/_rels/document.xml.rels";
     const adalahMedia = nama.startsWith("word/media/") && !nama.endsWith("/");
 
@@ -179,12 +180,73 @@ interface LevelNumbering {
 interface PetaNumbering {
   numKeAbstract: Map<string, string>;
   levelInfo: Map<string, Map<number, LevelNumbering>>;
+  startOverride: Map<string, Map<number, number>>;
+}
+
+interface GayaNumberingStyle {
+  numId?: string;
+  ilvl?: number;
+  basedOn?: string;
+}
+
+function parseStylesNumberingXml(
+  xml: string | undefined,
+): Map<string, { numId: string; ilvl: number }> {
+  const mentah = new Map<string, GayaNumberingStyle>();
+  if (!xml) return new Map();
+
+  for (const m of xml.matchAll(
+    /<w:style\b[^>]*w:styleId=["']([^"']+)["'][^>]*>([\s\S]*?)<\/w:style>/g,
+  )) {
+    const styleId = m[1] ?? "";
+    const isi = m[2] ?? "";
+    if (!styleId) continue;
+    const basedOn = /<w:basedOn\b[^>]*w:val=["']([^"']+)["']/.exec(isi)?.[1];
+    const numPr = /<w:numPr>([\s\S]*?)<\/w:numPr>/.exec(isi)?.[1];
+    const numId = numPr
+      ? /<w:numId\b[^>]*w:val=["']([^"']+)["']/.exec(numPr)?.[1]
+      : undefined;
+    const ilvlStr = numPr
+      ? /<w:ilvl\b[^>]*w:val=["'](\d+)["']/.exec(numPr)?.[1]
+      : undefined;
+    mentah.set(styleId, {
+      numId,
+      ilvl: ilvlStr !== undefined ? Number(ilvlStr) : undefined,
+      basedOn,
+    });
+  }
+
+  const hasil = new Map<string, { numId: string; ilvl: number }>();
+  for (const styleId of mentah.keys()) {
+    let curId: string | undefined = styleId;
+    let numId: string | undefined;
+    let ilvl: number | undefined;
+    let kedalaman = 0;
+    while (curId && kedalaman < 10) {
+      const info = mentah.get(curId);
+      if (!info) break;
+      if (numId === undefined && info.numId !== undefined) {
+        numId = info.numId;
+      }
+      if (ilvl === undefined && info.ilvl !== undefined) {
+        ilvl = info.ilvl;
+      }
+      if (numId !== undefined && ilvl !== undefined) break;
+      curId = info.basedOn;
+      kedalaman++;
+    }
+    if (numId && numId !== "0") {
+      hasil.set(styleId, { numId, ilvl: ilvl ?? 0 });
+    }
+  }
+  return hasil;
 }
 
 function parseNumberingXml(xml: string | undefined): PetaNumbering {
   const numKeAbstract = new Map<string, string>();
   const levelInfo = new Map<string, Map<number, LevelNumbering>>();
-  if (!xml) return { numKeAbstract, levelInfo };
+  const startOverride = new Map<string, Map<number, number>>();
+  if (!xml) return { numKeAbstract, levelInfo, startOverride };
 
   for (const abs of xml.matchAll(
     /<w:abstractNum\b[^>]*w:abstractNumId=["']([^"']+)["'][^>]*>([\s\S]*?)<\/w:abstractNum>/g,
@@ -220,9 +282,57 @@ function parseNumberingXml(xml: string | undefined): PetaNumbering {
     const absId =
       /<w:abstractNumId\b[^>]*w:val=["']([^"']+)["']/.exec(isi)?.[1] ?? "";
     if (absId) numKeAbstract.set(numId, absId);
+
+    for (const ov of isi.matchAll(
+      /<w:lvlOverride\b[^>]*w:ilvl=["'](\d+)["'][^>]*>([\s\S]*?)<\/w:lvlOverride>/g,
+    )) {
+      const ilvl = Number(ov[1]);
+      const ovBody = ov[2] ?? "";
+      const startVal = /<w:startOverride\b[^>]*w:val=["'](\d+)["']/.exec(
+        ovBody,
+      )?.[1];
+      if (startVal !== undefined) {
+        const angka = Number(startVal);
+        if (Number.isFinite(angka)) {
+          let petaOv = startOverride.get(numId);
+          if (!petaOv) {
+            petaOv = new Map<number, number>();
+            startOverride.set(numId, petaOv);
+          }
+          petaOv.set(ilvl, angka);
+        }
+      }
+    }
   }
 
-  return { numKeAbstract, levelInfo };
+  return { numKeAbstract, levelInfo, startOverride };
+}
+
+function keRomawi(nilai: number): string {
+  const tabel: ReadonlyArray<[number, string]> = [
+    [1000, "M"],
+    [900, "CM"],
+    [500, "D"],
+    [400, "CD"],
+    [100, "C"],
+    [90, "XC"],
+    [50, "L"],
+    [40, "XL"],
+    [10, "X"],
+    [9, "IX"],
+    [5, "V"],
+    [4, "IV"],
+    [1, "I"],
+  ];
+  let sisa = Math.max(1, Math.min(3999, Math.trunc(nilai)));
+  let out = "";
+  for (const [angka, simbol] of tabel) {
+    while (sisa >= angka) {
+      out += simbol;
+      sisa -= angka;
+    }
+  }
+  return out;
 }
 
 function formatNomorList(nilai: number, format: string): string {
@@ -231,6 +341,12 @@ function formatNomorList(nilai: number, format: string): string {
   }
   if (format === "upperLetter") {
     return `${String.fromCharCode(65 + ((nilai - 1) % 26))}. `;
+  }
+  if (format === "lowerRoman") {
+    return `(${keRomawi(nilai).toLowerCase()}) `;
+  }
+  if (format === "upperRoman") {
+    return `${keRomawi(nilai)}. `;
   }
   if (format === "bullet") {
     return "";
@@ -411,6 +527,65 @@ function konversiOMathKeLatex(mathXml: string): string {
   return latex ? `$${latex}$` : "";
 }
 
+const PETA_SUPERSCRIPT: Record<string, string> = {
+  "0": "⁰",
+  "1": "¹",
+  "2": "²",
+  "3": "³",
+  "4": "⁴",
+  "5": "⁵",
+  "6": "⁶",
+  "7": "⁷",
+  "8": "⁸",
+  "9": "⁹",
+  "+": "⁺",
+  "-": "⁻",
+  "=": "⁼",
+  "(": "⁽",
+  ")": "⁾",
+};
+
+const PETA_SUBSCRIPT: Record<string, string> = {
+  "0": "₀",
+  "1": "₁",
+  "2": "₂",
+  "3": "₃",
+  "4": "₄",
+  "5": "₅",
+  "6": "₆",
+  "7": "₇",
+  "8": "₈",
+  "9": "₉",
+  "+": "₊",
+  "-": "₋",
+  "=": "₌",
+  "(": "₍",
+  ")": "₎",
+};
+
+function terapkanVertAlign(
+  teks: string,
+  jenis: "superscript" | "subscript" | null,
+): string {
+  if (!jenis || !teks) return teks;
+  const peta = jenis === "superscript" ? PETA_SUPERSCRIPT : PETA_SUBSCRIPT;
+  let semuaCocok = true;
+  let hasil = "";
+  for (const ch of teks) {
+    if (ch === " ") {
+      hasil += ch;
+      continue;
+    }
+    const ganti = peta[ch];
+    if (!ganti) {
+      semuaCocok = false;
+      break;
+    }
+    hasil += ganti;
+  }
+  return semuaCocok ? hasil : teks;
+}
+
 function ekstrakRunDanGambarParagraf(
   pXml: string,
   rels: Map<string, string>,
@@ -476,6 +651,12 @@ function ekstrakRunDanGambarParagraf(
     const highlight =
       /<w:highlight\b/.test(rPr) ||
       /<w:shd\b[^>]*w:fill=["'](?!auto|FFFFFF)([^"']+)["']/i.test(rPr);
+    const vertAlignCocok =
+      /<w:vertAlign\b[^>]*w:val=["'](superscript|subscript)["']/i.exec(rPr);
+    const vertAlign = (vertAlignCocok?.[1]?.toLowerCase() ?? null) as
+      | "superscript"
+      | "subscript"
+      | null;
 
     let bagian = "";
     const tokens = runBody.matchAll(
@@ -483,7 +664,7 @@ function ekstrakRunDanGambarParagraf(
     );
     for (const tok of tokens) {
       if (tok[1] !== undefined) {
-        bagian += dekodeEntitasXml(tok[1]);
+        bagian += terapkanVertAlign(dekodeEntitasXml(tok[1]), vertAlign);
       } else if (tok[0].startsWith("<w:tab")) {
         bagian += "\t";
       } else {
@@ -517,6 +698,9 @@ export async function uraiDokumenDocx(
   const { teksXml, media } = await ekstrakZipDocx(buffer);
   const docXml = teksXml.get("word/document.xml") ?? "";
   const numbering = parseNumberingXml(teksXml.get("word/numbering.xml"));
+  const stylesNumbering = parseStylesNumberingXml(
+    teksXml.get("word/styles.xml"),
+  );
   const rels = parseRelasiMedia(teksXml.get("word/_rels/document.xml.rels"));
 
   const body = ekstrakIsiTagXml(docXml, "w:body")[0] ?? docXml;
@@ -526,13 +710,26 @@ export async function uraiDokumenDocx(
   const counterList = new Map<string, Map<number, number>>();
 
   const ambilPrefixNumbering = (pXml: string): string => {
-    const numPr = /<w:numPr>([\s\S]*?)<\/w:numPr>/.exec(pXml)?.[1];
-    if (!numPr) return "";
-    const numId = /<w:numId\b[^>]*w:val=["']([^"']+)["']/.exec(numPr)?.[1];
-    const ilvlStr = /<w:ilvl\b[^>]*w:val=["'](\d+)["']/.exec(numPr)?.[1] ?? "0";
-    if (!numId || numId === "0") return "";
+    const pPr = /<w:pPr>([\s\S]*?)<\/w:pPr>/.exec(pXml)?.[1] ?? "";
+    const numPr = /<w:numPr>([\s\S]*?)<\/w:numPr>/.exec(pPr)?.[1];
+    let numId = numPr
+      ? /<w:numId\b[^>]*w:val=["']([^"']+)["']/.exec(numPr)?.[1]
+      : undefined;
+    let ilvlStr = numPr
+      ? /<w:ilvl\b[^>]*w:val=["'](\d+)["']/.exec(numPr)?.[1]
+      : undefined;
 
-    const ilvl = Number(ilvlStr);
+    if (numId === "0") return "";
+
+    if (!numId) {
+      const styleId = /<w:pStyle\b[^>]*w:val=["']([^"']+)["']/.exec(pPr)?.[1];
+      const dariStyle = styleId ? stylesNumbering.get(styleId) : undefined;
+      if (!dariStyle) return "";
+      numId = dariStyle.numId;
+      ilvlStr = ilvlStr ?? String(dariStyle.ilvl);
+    }
+
+    const ilvl = Number(ilvlStr ?? "0");
     const absId = numbering.numKeAbstract.get(numId);
     const lvlInfo = absId
       ? numbering.levelInfo.get(absId)?.get(ilvl)
@@ -550,9 +747,10 @@ export async function uraiDokumenDocx(
     }
 
     const nilaiSebelumnya = perLevel.get(ilvl);
+    const awalOverride = numbering.startOverride.get(numId)?.get(ilvl);
     const nilaiBerikutnya =
       nilaiSebelumnya === undefined
-        ? (lvlInfo?.start ?? 1)
+        ? (awalOverride ?? lvlInfo?.start ?? 1)
         : nilaiSebelumnya + 1;
     perLevel.set(ilvl, nilaiBerikutnya);
 
@@ -601,7 +799,6 @@ export async function uraiDokumenDocx(
         cursor = selfClose !== -1 ? selfClose + 2 : idx + 4;
         continue;
       }
-      const prefix = ambilPrefixNumbering(isiP);
       const teksP = ekstrakRunDanGambarParagraf(
         isiP,
         rels,
@@ -610,6 +807,7 @@ export async function uraiDokumenDocx(
         peringatanGlobal,
         counterGambar,
       );
+      const prefix = teksP.trim() ? ambilPrefixNumbering(isiP) : "";
       barisHasil.push(`${prefix}${teksP}`.trimEnd());
       cursor = endP + 6;
     } else {

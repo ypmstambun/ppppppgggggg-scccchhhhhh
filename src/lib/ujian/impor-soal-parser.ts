@@ -119,17 +119,41 @@ function deteksiJudulTipeBagian(baris: string): TipeButirUjian | null {
     .replace(/^[#*\-\s]+/, "")
     .replace(/[:\s]+$/, "")
     .toUpperCase();
-  if (/^(?:[IVX]+\.\s*)?(?:SOAL\s+)?(?:PILIHAN\s+GANDA|PG)$/.test(rapi)) {
+  if (
+    /^(?:(?:[A-Z]|[IVX]+)\.\s*)?(?:SOAL\s+)?(?:PILIHAN\s+GANDA|PG)$/.test(rapi)
+  ) {
     return "pg";
   }
-  if (/^(?:[IVX]+\.\s*)?(?:SOAL\s+)?(?:URAIAN|ESAI|ESSAY)$/.test(rapi)) {
+  if (
+    /^(?:(?:[A-Z]|[IVX]+)\.\s*)?(?:SOAL\s+)?(?:URAIAN|ESAI|ESSAY)$/.test(rapi)
+  ) {
     return "uraian";
   }
-  if (/^(?:[IVX]+\.\s*)?(?:SOAL\s+)?ISIAN\s+SINGKAT$/.test(rapi)) {
+  if (/^(?:(?:[A-Z]|[IVX]+)\.\s*)?(?:SOAL\s+)?ISIAN\s+SINGKAT$/.test(rapi)) {
     return "isian_singkat";
   }
-  if (/^(?:[IVX]+\.\s*)?(?:SOAL\s+)?ISIAN\s+ANGKA$/.test(rapi)) {
+  if (/^(?:(?:[A-Z]|[IVX]+)\.\s*)?(?:SOAL\s+)?ISIAN\s+ANGKA$/.test(rapi)) {
     return "isian_angka";
+  }
+
+  // Kalimat petunjuk bagian naskah ujian Indonesia (bukan pertanyaan soal)
+  if (rapi.length <= 160 && !rapi.includes("?")) {
+    const awalanBagian =
+      "(?:(?:BAGIAN\\s+)?(?:\\(?[A-Z0-9]{1,3}\\)?|[IVX]+|\\([IVX]+\\))\\s*[.):\\-]?\\s+)?";
+    if (
+      new RegExp(
+        `^${awalanBagian}(?:PILIHLAH|BERILAH\\s+TANDA\\s+SILANG)\\b.*(?:A\\s*,\\s*B|JAWABAN\\s+YANG\\s+(?:PALING\\s+)?(?:BENAR|TEPAT)|PADA\\s+SOAL\\s+DI\\s*BAWAH|BERIKUT)`,
+      ).test(rapi)
+    ) {
+      return "pg";
+    }
+    if (
+      new RegExp(
+        `^${awalanBagian}(?:JAWABLAH|URAIKANLAH|SELESAIKANLAH|KERJAKANLAH)\\s+(?:(?:PERTANYAAN|SOAL)(?:[- ]*(?:PERTANYAAN|SOAL))?\\s+)?(?:DI\\s*BAWAH|BERIKUT|DENGAN\\s+(?:BENAR|TEPAT|JELAS|SINGKAT))`,
+      ).test(rapi)
+    ) {
+      return "uraian";
+    }
   }
   return null;
 }
@@ -292,6 +316,69 @@ function pecahOpsiSatuBaris(baris: string): SegmenOpsi[] | null {
   return hasil;
 }
 
+function pecahBarisOpsiMenempel(baris: string): string[] | null {
+  // Tangani kasus salin-tempel Word saat opsi `a. ...b. ...c. ...d. ...` atau
+  // `A. ...B. ...C. ...D. ...` menempel di akhir kalimat soal tanpa baris baru.
+  for (const kapital of [false, true]) {
+    const hurufUrut = kapital
+      ? (["A", "B", "C", "D", "E"] as const)
+      : (["a", "b", "c", "d", "e"] as const);
+    const posisi: Array<{ mulai: number; setelahMarker: number }> = [];
+    let cariDari = 0;
+
+    for (let idx = 0; idx < hurufUrut.length; idx++) {
+      const huruf = hurufUrut[idx];
+      if (!huruf) break;
+      const batasSebelumnya =
+        idx === 0
+          ? "(?:^|[^A-Za-z])"
+          : kapital
+            ? "(?:^|[^A-Z])"
+            : "(?:^|[^a-z])";
+      const re = new RegExp(
+        `${batasSebelumnya}((?:\\*)?\\s*(?:\\(${huruf}\\)|${huruf}\\s*[.)])\\s+)`,
+        "g",
+      );
+      re.lastIndex = cariDari;
+      const cocok = re.exec(baris);
+      if (!cocok || cocok[1] === undefined) {
+        if (idx < 4) {
+          posisi.length = 0;
+        }
+        break;
+      }
+      const mulaiMarker = cocok.index + cocok[0].length - cocok[1].length;
+      const setelahMarker = cocok.index + cocok[0].length;
+      if (idx > 0) {
+        const prev = posisi[idx - 1];
+        if (!prev || !baris.slice(prev.setelahMarker, mulaiMarker).trim()) {
+          if (idx < 4) posisi.length = 0;
+          break;
+        }
+      }
+      posisi.push({ mulai: mulaiMarker, setelahMarker });
+      cariDari = setelahMarker;
+    }
+
+    if (posisi.length >= 4) {
+      const terakhir = posisi[posisi.length - 1];
+      if (!terakhir || !baris.slice(terakhir.setelahMarker).trim()) continue;
+      const hasil: string[] = [];
+      const prefix = baris.slice(0, posisi[0]?.mulai ?? 0).trim();
+      if (prefix) hasil.push(prefix);
+      for (let i = 0; i < posisi.length; i++) {
+        const cur = posisi[i];
+        if (!cur) continue;
+        const akhir = posisi[i + 1]?.mulai ?? baris.length;
+        const potongan = baris.slice(cur.mulai, akhir).trim();
+        if (potongan) hasil.push(potongan);
+      }
+      if (hasil.length >= 4) return hasil;
+    }
+  }
+  return null;
+}
+
 function parseSatuBlokSoal(
   nomorAsli: number | null,
   barisBlok: string[],
@@ -322,7 +409,15 @@ function parseSatuBlokSoal(
     teksKerja = teksKerja.slice(tagCocok[0].length).trim();
   }
 
-  const barisList = teksKerja.split("\n");
+  const barisList: string[] = [];
+  for (const b of teksKerja.split("\n")) {
+    const terpecah = pecahBarisOpsiMenempel(b);
+    if (terpecah) {
+      barisList.push(...terpecah);
+    } else {
+      barisList.push(b);
+    }
+  }
   const barisPertanyaan: string[] = [];
   const opsiTerkumpul = new Map<
     HurufOpsiPg,
@@ -577,6 +672,7 @@ export function parseImporSoalDariTeks(
   let nomorSoalTerakhir = 0;
   let pemisahNomorUtama: string | null = null;
   let dalamSubDaftar = false;
+  let nomorSubTerakhir = 0;
 
   const tutupBlok = () => {
     if (blokAktif?.baris.some((b) => b.trim() !== "")) {
@@ -584,6 +680,7 @@ export function parseImporSoalDariTeks(
     }
     blokAktif = null;
     dalamSubDaftar = false;
+    nomorSubTerakhir = 0;
   };
 
   for (let i = 0; i < barisList.length; i++) {
@@ -595,6 +692,8 @@ export function parseImporSoalDariTeks(
       if (tipeBaru) {
         tutupBlok();
         tipeBagian = tipeBaru;
+        nomorSoalTerakhir = 0;
+        pemisahNomorUtama = null;
         continue;
       }
     }
@@ -619,9 +718,13 @@ export function parseImporSoalDariTeks(
         continue;
       }
 
-      // Lindungi sub-daftar bernomor di dalam wacana soal (mis. `1) ... 2) ... 3) ...` sebelum opsi A-D)
-      const belumPunyaOpsi = !punyaOpsiPg(blokAktif.baris);
-      const adalahResetKeSatu = nomor === 1 && nomorSoalTerakhir >= 1;
+      // Lindungi sub-daftar bernomor di dalam wacana soal PG (mis. `1. ... 2. ...`
+      // atau `1) ... 2) ...` sebelum opsi A-D). Pada bagian uraian atau jika blok
+      // aktif sudah punya opsi PG, nomor baru selalu memulai soal baru.
+      const adalahBlokPg = blokAktif.tipeDefault === "pg";
+      const belumPunyaOpsi = adalahBlokPg && !punyaOpsiPg(blokAktif.baris);
+      const adalahResetKeSatu =
+        belumPunyaOpsi && nomor === 1 && nomorSoalTerakhir >= 1;
       const pemisahBerbedaDalamStem =
         belumPunyaOpsi &&
         pemisahNomorUtama !== null &&
@@ -630,11 +733,12 @@ export function parseImporSoalDariTeks(
       const lanjutSubDaftar =
         dalamSubDaftar &&
         belumPunyaOpsi &&
-        pemisah !== pemisahNomorUtama &&
-        nomor <= 10;
+        nomor <= 10 &&
+        (pemisah !== pemisahNomorUtama || nomor === nomorSubTerakhir + 1);
 
       if (adalahResetKeSatu || pemisahBerbedaDalamStem || lanjutSubDaftar) {
         dalamSubDaftar = true;
+        nomorSubTerakhir = nomor;
         blokAktif.baris.push(rapi);
         continue;
       }
@@ -664,9 +768,66 @@ export function parseImporSoalDariTeks(
   }
   tutupBlok();
 
+  // Abaikan kop surat / petunjuk pembuka tanpa nomor sebelum soal bernomor pertama
+  const indeksBernomorPertama = blokList.findIndex((b) => b.nomorAsli !== null);
+  const blokTersaring =
+    indeksBernomorPertama > 0
+      ? blokList.filter(
+          (b, idx) =>
+            idx >= indeksBernomorPertama ||
+            b.nomorAsli !== null ||
+            punyaOpsiPg(b.baris),
+        )
+      : blokList;
+
+  // Jika bagian uraian berisi beberapa pertanyaan tanpa nomor (mis. memakai
+  // bullet/paragraf polos setelah instruksi "Jawablah pertanyaan di bawah ini"),
+  // pecah menjadi butir uraian terpisah per baris pertanyaan.
+  const blokFinal: BlokMentah[] = [];
+  for (const blok of blokTersaring) {
+    if (blok.nomorAsli === null && blok.tipeDefault === "uraian") {
+      const barisNonKosong = blok.baris.map((b) => b.trim()).filter(Boolean);
+      const adalahKalimatTanya = (teksBaris: string) =>
+        /(?:\?|…|\.{3,}|!)\s*$/.test(teksBaris) &&
+        !/^(?:Bobot|Skor|Poin|Kunci|Jawaban|Pembahasan|Penjelasan)\s*[:=]/i.test(
+          teksBaris,
+        );
+      const jumlahTanya = barisNonKosong.filter(adalahKalimatTanya).length;
+      if (jumlahTanya >= 2) {
+        let buf: string[] = [];
+        let urutUraian = 0;
+        for (const b of barisNonKosong) {
+          buf.push(b);
+          if (adalahKalimatTanya(b)) {
+            urutUraian++;
+            blokFinal.push({
+              nomorAsli: urutUraian,
+              baris: buf,
+              tipeDefault: "uraian",
+            });
+            buf = [];
+          }
+        }
+        if (buf.length > 0) {
+          if (blokFinal.length > 0) {
+            blokFinal[blokFinal.length - 1]?.baris.push(...buf);
+          } else {
+            blokFinal.push({
+              nomorAsli: 1,
+              baris: buf,
+              tipeDefault: "uraian",
+            });
+          }
+        }
+        continue;
+      }
+    }
+    blokFinal.push(blok);
+  }
+
   const draf: DrafButirImpor[] = [];
-  for (let idx = 0; idx < blokList.length; idx++) {
-    const blok = blokList[idx];
+  for (let idx = 0; idx < blokFinal.length; idx++) {
+    const blok = blokFinal[idx];
     if (!blok) continue;
     const kunciDariPeta =
       (blok.nomorAsli !== null ? petaKunci.get(blok.nomorAsli) : undefined) ??

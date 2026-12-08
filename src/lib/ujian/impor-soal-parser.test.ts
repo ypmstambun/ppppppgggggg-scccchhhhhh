@@ -235,4 +235,127 @@ describe("ekstrakTeksDariHtmlWord & pecahSatuSoalPg", () => {
     const invalid = pecahSatuSoalPg("Hanya pertanyaan uraian tanpa opsi.");
     expect(invalid).toBeNull();
   });
+
+  test("mengabaikan kop surat, memecah opsi menempel, melindungi sub-daftar titik, dan memisahkan bagian uraian naskah ujian nyata", () => {
+    const teks = `
+| [[GAMBAR:img-1]] | YAYASAN PENDIDIKAN MEKARSARI SMP MEKARSARI 01 |
+| --- | --- |
+
+Pilihlah a, b, c, atau d pada soal di bawah ini dengan tepat!
+1. PLDV adalah…
+a. Persamaan linear satu variable
+b. Persamaan linear dua variabel
+c. Persamaan linear tiga variabel
+d. Semua salah
+
+2. Perhatikan persamaan-persamaan berikut !(i) 3p + 5q = 10(II) 2x² - 3y = 6Yang bukan merupakan persamaan linear dua variabel adalah ....a. (i)b. (II)c. (III)d. (IV)
+
+3. Penyelesaian dari sistem persamaan 2x−3y=−13 dan x+2y=4 adalah ⋯⋅A. x=−2 dan y=−3B. x=−2 dan y=3C. x=2 dan y=−3D. x=2 dan y=3
+
+4. Perhatikan pernyataan berikut ini!
+1. Rusuk kubus berukuran sama panjang
+2. Diagonal bidang/sisi sama panjang
+3. Sisi kubus berbentuk persegi panjang
+4. Diagonal bidang sama besar dengan diagonal ruang
+Berdasarkan pernyataan di atas, sifat kubus ditunjukkan oleh pernyataan nomor...
+a. 1 dan 2\t\tC.   1 dan 3
+b. 2 dan 4\t\tD.   3 dan 4
+
+Jawablah pertanyaan di bawah ini dengan benar!
+1. Harga 1 kg jeruk adalah Rp18.000,00. Berapakah harga 1 kg apel?
+2. Sebuah kolam renang berbentuk balok. Berapa liter air yang diperlukan?
+`;
+    const hasil = parseImporSoalDariTeks(teks);
+    expect(hasil.draf).toHaveLength(6);
+
+    // Kop surat + petunjuk tidak jadi soal hantu
+    expect(hasil.draf[0]?.tipe).toBe("pg");
+    expect(hasil.draf[0]?.pertanyaanTeks).toBe("PLDV adalah…");
+
+    // Opsi menempel huruf kecil terpecah rapi
+    expect(hasil.draf[1]?.tipe).toBe("pg");
+    expect(hasil.draf[1]?.opsi.map((o) => o.teks)).toEqual([
+      "(i)",
+      "(II)",
+      "(III)",
+      "(IV)",
+    ]);
+
+    // Opsi menempel huruf besar terpecah rapi
+    expect(hasil.draf[2]?.tipe).toBe("pg");
+    expect(hasil.draf[2]?.opsi.map((o) => o.teks)).toEqual([
+      "x=−2 dan y=−3",
+      "x=−2 dan y=3",
+      "x=2 dan y=−3",
+      "x=2 dan y=3",
+    ]);
+
+    // Sub-daftar bernomor titik (1..4) utuh di dalam soal + opsi 2 kolom tab
+    expect(hasil.draf[3]?.tipe).toBe("pg");
+    expect(hasil.draf[3]?.pertanyaanTeks).toContain(
+      "4. Diagonal bidang sama besar dengan diagonal ruang",
+    );
+    expect(hasil.draf[3]?.opsi.map((o) => o.teks)).toEqual([
+      "1 dan 2",
+      "2 dan 4",
+      "1 dan 3",
+      "3 dan 4",
+    ]);
+
+    // Bagian uraian terpisah bersih dan tidak menempel ke opsi D soal sebelumnya
+    expect(hasil.draf[4]?.tipe).toBe("uraian");
+    expect(hasil.draf[4]?.pertanyaanTeks).toContain("Harga 1 kg jeruk");
+    expect(hasil.draf[5]?.tipe).toBe("uraian");
+    expect(hasil.draf[5]?.pertanyaanTeks).toContain("Sebuah kolam renang");
+  });
+
+  test("memecah 5 soal uraian menjadi 5 butir terpisah baik saat bernomor maupun tanpa nomor/bullet di bawah instruksi uraian", () => {
+    const teksTanpaNomor = `
+1. PLDV adalah…
+a. Satu variabel
+b. Dua variabel
+c. Tiga variabel
+d. Semua salah
+
+II. Jawablah pertanyaan di bawah ini dengan benar!
+Harga 1 kg jeruk adalah Rp18.000,00. Berapakah harga 1 kg apel?
+Harga 5 kg gula pasir dan 30 kg beras adalah Rp410.000,00. Harga 2 kg gula pasir dan 5 kg beras adalah…
+Suatu batu bata berukuran 10 cm x 7,5 cm x 4 cm. Berapakah banyak batu bata yang muat?
+Sebuah kolam renang berbentuk balok. Berapa liter air yang diperlukan hingga penuh?
+Sebuah kotak berbentuk kubus akan dicat. Berapa biaya total yang diperlukan?
+`;
+    const hasilTanpaNomor = parseImporSoalDariTeks(teksTanpaNomor);
+    expect(hasilTanpaNomor.draf).toHaveLength(6);
+    expect(hasilTanpaNomor.draf[0]?.tipe).toBe("pg");
+    expect(
+      hasilTanpaNomor.draf.slice(1).every((d) => d.tipe === "uraian"),
+    ).toBe(true);
+    expect(hasilTanpaNomor.draf[1]?.pertanyaanTeks).toContain(
+      "Harga 1 kg jeruk",
+    );
+    expect(hasilTanpaNomor.draf[2]?.pertanyaanTeks).toContain("gula pasir");
+    expect(hasilTanpaNomor.draf[3]?.pertanyaanTeks).toContain("batu bata");
+    expect(hasilTanpaNomor.draf[4]?.pertanyaanTeks).toContain("kolam renang");
+    expect(hasilTanpaNomor.draf[5]?.pertanyaanTeks).toContain("dicat");
+
+    const teksDenganNomorBagian = `
+1. PLDV adalah…
+a. Satu variabel
+b. Dua variabel
+c. Tiga variabel
+d. Semua salah
+
+2. Jawablah pertanyaan di bawah ini dengan benar!
+1. Uraian pertama?
+2. Uraian kedua?
+3. Uraian ketiga?
+4. Uraian keempat?
+5. Uraian kelima?
+`;
+    const hasilBernomor = parseImporSoalDariTeks(teksDenganNomorBagian);
+    expect(hasilBernomor.draf).toHaveLength(6);
+    expect(hasilBernomor.draf.slice(1).every((d) => d.tipe === "uraian")).toBe(
+      true,
+    );
+  });
 });
